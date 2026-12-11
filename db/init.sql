@@ -1,4 +1,4 @@
--- 教材用の架空データ共有ストレージ（vulnerable main）
+-- 教材用の架空データ共有ストレージ（hardened solution）
 -- 実在の団体・サービス・人物とは関係ありません。氏名・住所・電話・メールはすべて架空です。
 
 CREATE ROLE lab_app LOGIN PASSWORD 'lab_app_demo_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE;
@@ -26,14 +26,14 @@ CREATE TABLE folders (
     title       TEXT NOT NULL
 );
 
--- 役割ごとの閲覧可否（設計上の正しい規則。main のアプリはこの表を見ていない）
+-- 役割ごとの閲覧可否（solution のアプリは閲覧の時点でこの表と members.status を確かめる）
 CREATE TABLE folder_roles (
     folder_id  INTEGER NOT NULL REFERENCES folders(folder_id),
     role       TEXT NOT NULL,
     PRIMARY KEY (folder_id, role)
 );
 
--- 個人アカウントへの直接付与（main のアプリはこの表だけで閲覧可否を決める）
+-- 個人アカウントへの直接付与（solution では役割・状態の確認と合わせて使い、退任処理で削除する）
 CREATE TABLE folder_grants (
     grant_id    INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     folder_id   INTEGER NOT NULL REFERENCES folders(folder_id),
@@ -71,7 +71,7 @@ CREATE TABLE share_links (
     revoked_at  TIMESTAMPTZ
 );
 
--- 閲覧記録（main のアプリは何も書き込まない）
+-- 閲覧記録（solution のアプリは追記だけができる。更新・削除・読み取りの権限は持たない）
 CREATE TABLE access_logs (
     log_id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     actor_member_id  INTEGER,
@@ -145,7 +145,7 @@ INSERT INTO share_links (link_id, link_code, doc_id, task_id, created_by, create
     (506, 'lnk-acct2025-unexpired', 1003, 401, 1, now() - interval '1 day', now() + interval '5 days',  NULL);
 
 -- ---------------------------------------------------------------
--- アプリ接続ロールの権限（教材の主題ではないため main/solution 共通の最小限に近い設定）
+-- アプリ接続ロールの権限（access_logs は INSERT のみ。それ以外は main と同じ）
 -- ---------------------------------------------------------------
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO lab_app;
@@ -153,5 +153,5 @@ GRANT SELECT ON members, folders, folder_roles, documents TO lab_app;
 GRANT INSERT, UPDATE ON members TO lab_app;
 GRANT SELECT, INSERT, DELETE ON login_sessions, folder_grants TO lab_app;
 GRANT SELECT, INSERT, UPDATE ON tasks, share_links TO lab_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON access_logs TO lab_app;
+GRANT INSERT ON access_logs TO lab_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO lab_app;
