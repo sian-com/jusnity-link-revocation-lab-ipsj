@@ -137,8 +137,13 @@ print("PASS [1]: retired officer and leftover helper grant denied (403) although
 print("=== [2] Share link layer: revoked / expired / no-expiry / closed-task links are refused ===")
 psql_expect("SELECT (revoked_at IS NULL AND expires_at IS NULL)::text FROM share_links WHERE link_id = 501", "true",
             "seed link 501 must still be unrevoked and without expiry (refusal must come from the read-time check)")
+# 506 は期限内・未失効。拒否の理由は「作業 401 が完了済み」だけになる（作業完了の判定を単独で確かめる）
+psql_expect("SELECT (l.revoked_at IS NULL AND l.expires_at > now() AND t.status = 'completed')::text "
+            "FROM share_links l JOIN tasks t ON t.task_id = l.task_id WHERE l.link_id = 506", "true",
+            "seed link 506 must be unrevoked, within expiry and belong to the completed task 401")
 for code, link_id, decision in (
     ("lnk-acct2025-closed", 501, "denied_task_closed"),
+    ("lnk-acct2025-unexpired", 506, "denied_task_closed"),
     ("lnk-fee2026-expired", 503, "denied_expired"),
     ("lnk-fee2026-revoked", 504, "denied_revoked"),
     ("lnk-fee2026-noexpiry", 505, "denied_no_expiry"),
@@ -181,10 +186,10 @@ expect_error("retired officer creates link", call("POST", "/api/documents/1004/s
 links_after = int(psql("SELECT count(*) FROM share_links"))
 if links_after != links_before + 1:
     fail(f"only one link should have been created (before={links_before}, after={links_after})")
-print("PASS [2]: closed-task / expired / revoked / no-expiry / unknown links refused with one 404 body; valid links open; expiry is mandatory (1-168h).")
+print("PASS [2]: closed-task (with and without expiry) / expired / revoked / no-expiry / unknown links refused with one 404 body; valid links open; expiry is mandatory (1-168h).")
 
 # ------------------------------------------------------------------ [3]
-print("=== [3] Lifecycle layer: offboarding and task completion revoke grants, sessions and links ===")
+print("=== [3] Lifecycle layer: offboarding revokes grants, sessions and the member's own links; task completion revokes task links ===")
 st, body, _ = call("POST", "/api/admin/members", "tok_admin_ops", {"display_name": f"検証用幹事 {MARK}", "role": "officer"})
 if st != 201:
     fail(f"onboard expected 201, got {st}")
@@ -197,25 +202,39 @@ if st != 200:
 psql_expect(f"SELECT count(*) FROM folder_grants WHERE member_id = {mid}", "1", "new officer grant before offboarding")
 psql_expect(f"SELECT count(*) FROM login_sessions WHERE member_id = {mid}", "1", "new officer session before offboarding")
 
-st, body, _ = call("POST", "/api/admin/tasks", "tok_admin_ops", {"title": f"検証用の事務作業 {MARK}"})
-if st != 201:
-    fail(f"create task expected 201, got {st}")
-task_id = int(as_json(body, "task")["task_id"])
-EXPECTED_LOGS.append((9, "admin_task_create", f"task:{task_id}", "allowed"))
-st, body, _ = call("POST", "/api/documents/1004/share-links", bearer, {"task_id": task_id, "expires_in_hours": 24})
-if st != 201:
-    fail(f"new officer creating a link expected 201, got {st}")
-task_link = as_json(body, "task link")
-task_link_id = int(task_link["link_id"])
-EXPECTED_LOGS.append((mid, "share_link_create", f"link:{task_link_id}", "allowed"))
-st, _, _ = call("GET", task_link["url"], log=(None, "share_link_open", f"link:{task_link_id}", "allowed"))
-if st != 200:
-    fail(f"task link must open while the task is open, got {st}")
+
+def new_task(label):
+    st, body, _ = call("POST", "/api/admin/tasks", "tok_admin_ops", {"title": f"検証用の事務作業 {label} {MARK}"})
+    if st != 201:
+        fail(f"create task expected 201, got {st}")
+    tid = int(as_json(body, "task")["task_id"])
+    EXPECTED_LOGS.append((9, "admin_task_create", f"task:{tid}", "allowed"))
+    return tid
+
+
+def new_link(token, actor, tid):
+    st, body, _ = call("POST", "/api/documents/1004/share-links", token, {"task_id": tid, "expires_in_hours": 24})
+    if st != 201:
+        fail(f"creating a link for task {tid} expected 201, got {st}")
+    lk = as_json(body, "task link")
+    lid = int(lk["link_id"])
+    EXPECTED_LOGS.append((actor, "share_link_create", f"link:{lid}", "allowed"))
+    st, _, _ = call("GET", lk["url"], log=(None, "share_link_open", f"link:{lid}", "allowed"))
+    if st != 200:
+        fail(f"link {lid} must open while its task is open, got {st}")
+    return lid, lk["url"]
+
+
+# 作業 A のリンクは退任する幹事が作る（退任処理での失効を確かめる）。作業 B のリンクは現任の幹事 A が作る（作業の完了処理での失効を確かめる）
+task_a = new_task("A")
+task_b = new_task("B")
+own_link_id, own_link_url = new_link(bearer, mid, task_a)
+task_link_id, task_link_url = new_link("tok_officer_active", 1, task_b)
 
 expect_error("non-admin offboard", call("POST", f"/api/admin/members/{mid}/offboard", "tok_officer_active",
              log=(1, "admin_offboard", f"member:{mid}", "denied_forbidden")), 403, "forbidden")
-expect_error("unauthenticated complete", call("POST", f"/api/admin/tasks/{task_id}/complete",
-             log=(None, "admin_task_complete", f"task:{task_id}", "denied_unauthenticated")), 401, "authentication_required")
+expect_error("unauthenticated complete", call("POST", f"/api/admin/tasks/{task_b}/complete",
+             log=(None, "admin_task_complete", f"task:{task_b}", "denied_unauthenticated")), 401, "authentication_required")
 
 st, body, _ = call("POST", f"/api/admin/members/{mid}/offboard", "tok_admin_ops", log=(9, "admin_offboard", f"member:{mid}", "allowed"))
 if st != 200:
@@ -223,19 +242,28 @@ if st != 200:
 psql_expect(f"SELECT status FROM members WHERE member_id = {mid}", "retired", "offboarded member status")
 psql_expect(f"SELECT count(*) FROM folder_grants WHERE member_id = {mid}", "0", "direct grants must be removed by offboarding")
 psql_expect(f"SELECT count(*) FROM login_sessions WHERE member_id = {mid}", "0", "sessions must be removed by offboarding")
+psql_expect(f"SELECT count(*) || ':' || count(revoked_at) FROM share_links WHERE created_by = {mid}", "1:1",
+            "links created by the offboarded member must be revoked by offboarding")
+psql_expect(f"SELECT status FROM tasks WHERE task_id = {task_a}", "open", "task A must still be open (revocation must come from offboarding)")
 expect_error("offboarded bearer", call("GET", "/api/folders/10/documents", bearer,
              log=(None, "folder_list", "folder:10", "denied_unauthenticated")), 401, "authentication_required")
+expect_error("link created by offboarded member", call("GET", own_link_url,
+             log=(None, "share_link_open", f"link:{own_link_id}", "denied_revoked")), 404, "link_not_available")
+# 退任処理は他の人が作ったリンクまで失効させない
+st, _, _ = call("GET", task_link_url, log=(None, "share_link_open", f"link:{task_link_id}", "allowed"))
+if st != 200:
+    fail(f"link created by the active officer must still open after someone else's offboarding, got {st}")
 
-st, body, _ = call("POST", f"/api/admin/tasks/{task_id}/complete", "tok_admin_ops", log=(9, "admin_task_complete", f"task:{task_id}", "allowed"))
+st, body, _ = call("POST", f"/api/admin/tasks/{task_b}/complete", "tok_admin_ops", log=(9, "admin_task_complete", f"task:{task_b}", "allowed"))
 if st != 200:
     fail(f"complete task expected 200, got {st}")
-psql_expect(f"SELECT count(*) || ':' || count(revoked_at) FROM share_links WHERE task_id = {task_id}", "1:1",
+psql_expect(f"SELECT count(*) || ':' || count(revoked_at) FROM share_links WHERE task_id = {task_b}", "1:1",
             "the task link must be revoked by task completion")
-expect_error("task link after completion", call("GET", task_link["url"],
+expect_error("task link after completion", call("GET", task_link_url,
              log=(None, "share_link_open", f"link:{task_link_id}", "denied_revoked")), 404, "link_not_available")
 expect_error("offboard unknown member", call("POST", "/api/admin/members/999999/offboard", "tok_admin_ops",
              log=(9, "admin_offboard", "member:999999", "denied_not_found")), 404, "member_not_found")
-print(f"PASS [3]: offboarding member {mid} removed its grant and session; completing task {task_id} revoked its link; non-admins refused.")
+print(f"PASS [3]: offboarding member {mid} removed its grant, session and own link; completing task {task_b} revoked its link; non-admins refused.")
 
 # ------------------------------------------------------------------ [4]
 print("=== [4] Monitoring layer (added for teaching): every request above is recorded 1-to-1 without PII or secrets ===")

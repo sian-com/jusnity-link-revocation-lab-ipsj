@@ -2,7 +2,7 @@
 
 層1 権限：閲覧の時点で役割と状態を確かめる（直接付与が残っていても退任者・役割外は拒否）
 層2 共有リンク：失効・期限・期限なし・作業完了をサーバー側で確かめ、作成時は期限を必須にする
-層3 運用：退任処理と作業の完了処理で、直接付与・ログイン状態・リンクを同時に取り消す
+層3 運用：退任処理で直接付与・ログイン状態・その人が作ったリンクを、作業の完了処理でその作業のリンクを同時に取り消す
 層4 監視（教材用に足した関連対策）：許可と拒否を、個人情報・Bearer 値・リンクのコードを含めずに記録する
 実在のサービスの実装を写したものではありません。
 """
@@ -229,22 +229,27 @@ def offboard_member(member_id: int, authorization: Optional[str] = Header(defaul
     with db() as conn:
         admin = current_member(conn, authorization, "admin_offboard", target)
         require_admin(conn, admin, "admin_offboard", target)
-        # 退任の書き換えと、直接付与・ログイン状態の取り消しを1つのトランザクションで行う
+        # 退任の書き換えと、直接付与・ログイン状態・その人が作った共有リンクの取り消しを1つのトランザクションで行う
         with conn.transaction():
             row = conn.execute(
                 "UPDATE members SET role = CASE WHEN role = 'officer' THEN 'former_officer' ELSE role END, "
                 "status = 'retired', retired_at = now() WHERE member_id = %s AND role <> 'admin' RETURNING member_id",
                 (member_id,),
             ).fetchone()
-            grants = sessions = 0
+            grants = sessions = links = 0
             if row is not None:
                 grants = conn.execute("DELETE FROM folder_grants WHERE member_id = %s", (member_id,)).rowcount
                 sessions = conn.execute("DELETE FROM login_sessions WHERE member_id = %s", (member_id,)).rowcount
+                # 退任した人が作ったリンクを、作業の完了や期限切れを待たずに失効させる
+                links = conn.execute(
+                    "UPDATE share_links SET revoked_at = now() WHERE created_by = %s AND revoked_at IS NULL", (member_id,)
+                ).rowcount
                 audit(conn, admin["member_id"], "admin_offboard", target, "allowed")
         if row is None:
             # 拒否の記録がロールバックで消えないよう、トランザクションの外で記録する
             deny(conn, admin["member_id"], "admin_offboard", target, "denied_not_found", 404, "member_not_found")
-    return {"member_id": member_id, "status": "retired", "revoked_grants": grants, "revoked_sessions": sessions}
+    return {"member_id": member_id, "status": "retired", "revoked_grants": grants, "revoked_sessions": sessions,
+            "revoked_links": links}
 
 
 class TaskRequest(BaseModel):
