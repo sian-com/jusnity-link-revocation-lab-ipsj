@@ -253,6 +253,15 @@ expect_error("link created by offboarded member", call("GET", own_link_url,
 st, _, _ = call("GET", task_link_url, log=(None, "share_link_open", f"link:{task_link_id}", "allowed"))
 if st != 200:
     fail(f"link created by the active officer must still open after someone else's offboarding, got {st}")
+# 退任処理は他の人の直接付与・ログイン状態まで消さない（現任の幹事 A は読み続けられる）
+psql_expect("SELECT count(*) FROM folder_grants WHERE member_id = 1", "1", "active officer grant must survive someone else's offboarding")
+psql_expect("SELECT count(*) FROM login_sessions WHERE member_id = 1", "1", "active officer session must survive someone else's offboarding")
+st, _, _ = call("GET", "/api/folders/10/documents", "tok_officer_active", log=(1, "folder_list", "folder:10", "allowed"))
+if st != 200:
+    fail(f"active officer list must still work after someone else's offboarding, got {st}")
+st, body, _ = call("GET", "/api/documents/1002", "tok_officer_active", log=(1, "document_read", "doc:1002", "allowed"))
+if st != 200 or "鈴木 一郎" not in body:
+    fail(f"active officer must still read doc 1002 after someone else's offboarding, got {st}")
 
 st, body, _ = call("POST", f"/api/admin/tasks/{task_b}/complete", "tok_admin_ops", log=(9, "admin_task_complete", f"task:{task_b}", "allowed"))
 if st != 200:
@@ -261,9 +270,16 @@ psql_expect(f"SELECT count(*) || ':' || count(revoked_at) FROM share_links WHERE
             "the task link must be revoked by task completion")
 expect_error("task link after completion", call("GET", task_link_url,
              log=(None, "share_link_open", f"link:{task_link_id}", "denied_revoked")), 404, "link_not_available")
+# 作業の完了処理は別の作業（402）のリンクまで失効させない
+psql_expect("SELECT (revoked_at IS NULL)::text FROM share_links WHERE link_id = 502", "true",
+            "link 502 of another task must not be revoked by completing task B")
+st, body, _ = call("GET", "/s/lnk-fee2026-open", log=(None, "share_link_open", "link:502", "allowed"))
+if st != 200 or "鈴木 一郎" not in body:
+    fail(f"link 502 of another task must still open after completing task B, got {st}")
 expect_error("offboard unknown member", call("POST", "/api/admin/members/999999/offboard", "tok_admin_ops",
              log=(9, "admin_offboard", "member:999999", "denied_not_found")), 404, "member_not_found")
-print(f"PASS [3]: offboarding member {mid} removed its grant, session and own link; completing task {task_b} revoked its link; non-admins refused.")
+print(f"PASS [3]: offboarding member {mid} removed its grant, session and own link; completing task {task_b} revoked its link; "
+      "the active officer and the other task's link 502 were left intact; non-admins refused.")
 
 # ------------------------------------------------------------------ [4]
 print("=== [4] Monitoring layer (added for teaching): every request above is recorded 1-to-1 without PII or secrets ===")
