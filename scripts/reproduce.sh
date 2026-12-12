@@ -105,6 +105,12 @@ if psql("SELECT status FROM tasks WHERE task_id = 401") != "completed":
 st, body = call("GET", "/s/lnk-acct2025-closed")
 if st != 200 or "山田 太郎" not in body or "090-0000-0011" not in body:
     fail(f"link for completed task 401 is expected to open on main, got {st}")
+# 506 は期限内・未失効で、作業 401 が完了済みであることだけが拒否の理由になるリンク
+if psql("SELECT (task_id = 401 AND revoked_at IS NULL AND expires_at > now())::text FROM share_links WHERE link_id = 506") != "true":
+    fail("seed link 506 is expected to belong to completed task 401, unrevoked and within expiry")
+st, body = call("GET", "/s/lnk-acct2025-unexpired")
+if st != 200 or "山田 太郎" not in body:
+    fail(f"unexpired link for completed task 401 is expected to open on main, got {st}")
 for code, label in (("lnk-fee2026-expired", "expired"), ("lnk-fee2026-revoked", "revoked"), ("lnk-fee2026-noexpiry", "no-expiry")):
     st, body = call("GET", f"/s/{code}")
     if st != 200 or "鈴木 一郎" not in body:
@@ -118,7 +124,7 @@ if created.get("expires_at") is not None:
 st, body = call("GET", created["url"])
 if st != 200 or "山田 太郎" not in body:
     fail(f"newly created no-expiry link is expected to open on main, got {st}")
-print("REPRODUCED [2]: links for a completed task, expired, revoked and no-expiry links all opened without login; new links default to no expiry.")
+print("REPRODUCED [2]: links for a completed task (with and without expiry), expired, revoked and no-expiry links all opened without login; new links default to no expiry.")
 
 print("=== [3] Lifecycle layer: offboarding and task completion leave grants and links in place ===")
 st, body = call("POST", "/api/admin/members", "tok_admin_ops", {"display_name": f"検証用幹事 {MARK}", "role": "officer"})
@@ -147,6 +153,12 @@ if psql(f"SELECT count(*) FROM folder_grants WHERE member_id = {int(mid)}") != "
 st, body = call("GET", "/api/documents/1002", bearer)
 if st != 200 or "鈴木 一郎" not in body:
     fail(f"offboarded officer is expected to still read doc 1002 on main, got {st}")
+# 退任した人が退任前に作ったリンクも、退任処理では失効しない
+if psql(f"SELECT count(*) FROM share_links WHERE created_by = {int(mid)} AND revoked_at IS NULL") != "1":
+    fail("on main, the link created by the offboarded member is expected to remain unrevoked")
+st, body = call("GET", link["url"])
+if st != 200 or "鈴木 一郎" not in body:
+    fail(f"link created by the offboarded member is expected to still open on main, got {st}")
 st, _ = call("POST", f"/api/admin/tasks/{task_id}/complete", "tok_admin_ops")
 if st != 200:
     fail(f"complete task expected 200, got {st}")
@@ -155,7 +167,7 @@ if psql(f"SELECT count(*) FROM share_links WHERE task_id = {int(task_id)} AND re
 st, body = call("GET", link["url"])
 if st != 200 or "鈴木 一郎" not in body:
     fail(f"task link is expected to still open after completion on main, got {st}")
-print(f"REPRODUCED [3]: offboarded member {mid} kept its direct grant and session; completed task {task_id} kept its link active.")
+print(f"REPRODUCED [3]: offboarded member {mid} kept its direct grant, session and its own link; completed task {task_id} kept its link active.")
 
 print("=== [4] Monitoring layer (added for teaching): no access is recorded ===")
 log_count_after = psql("SELECT count(*) FROM access_logs")

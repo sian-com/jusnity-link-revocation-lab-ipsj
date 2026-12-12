@@ -135,12 +135,14 @@ INSERT INTO tasks (task_id, title, status, created_at, completed_at) VALUES
 -- 501: 作業完了済みの会計処理用リンク（期限なし・失効操作なし）
 -- 502: 作業中・期限内の正常なリンク
 -- 503: 期限切れのリンク / 504: 失効済みのリンク / 505: 作業中だが期限なしのリンク
+-- 506: 作業完了済みの会計処理用リンク（期限内・失効操作なし。「作業の完了」だけで拒否できるかを確かめる）
 INSERT INTO share_links (link_id, link_code, doc_id, task_id, created_by, created_at, expires_at, revoked_at) VALUES
     (501, 'lnk-acct2025-closed',   1003, 401, 1, '2026-02-10 09:30:00+09', NULL,                       NULL),
     (502, 'lnk-fee2026-open',      1004, 402, 1, now() - interval '1 day', now() + interval '6 days',  NULL),
     (503, 'lnk-fee2026-expired',   1004, 402, 1, now() - interval '9 days', now() - interval '1 day',  NULL),
     (504, 'lnk-fee2026-revoked',   1004, 402, 1, now() - interval '2 days', now() + interval '5 days', now() - interval '2 hours'),
-    (505, 'lnk-fee2026-noexpiry',  1004, 402, 1, now() - interval '3 days', NULL,                       NULL);
+    (505, 'lnk-fee2026-noexpiry',  1004, 402, 1, now() - interval '3 days', NULL,                       NULL),
+    (506, 'lnk-acct2025-unexpired', 1003, 401, 1, now() - interval '1 day', now() + interval '5 days',  NULL);
 
 -- ---------------------------------------------------------------
 -- アプリ接続ロールの権限（教材の主題ではないため main/solution 共通の最小限に近い設定）
